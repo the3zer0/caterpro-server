@@ -5,12 +5,12 @@ import {
   exportJWK,
   SignJWT,
 } from "jose";
-import { createApp } from "../src/app.js";
+import { createApp } from "../src/create-app.js";
 
 const issuer = "https://auth.example.test";
 const audience = "caterpro-api";
 
-export async function startAuthServer(db) {
+export async function startAuthServer(db, options = {}) {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
   });
@@ -23,6 +23,7 @@ export async function startAuthServer(db) {
   const jwks = createLocalJWKSet({ keys: [publicJwk] });
   const app = createApp({
     db,
+    ...options,
     auth: { jwks, issuer, audience },
     clientOrigin: "http://localhost:3000",
   });
