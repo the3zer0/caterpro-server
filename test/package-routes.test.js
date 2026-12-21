@@ -24,19 +24,42 @@ function createMockDatabase() {
 
   const packages = {
     find(filter) {
-      return {
+      let results = packageDocuments.filter(
+        (item) =>
+          item.managerId === filter.managerId &&
+          (filter.status?.$ne
+            ? item.status !== filter.status.$ne
+            : !filter.status || item.status === filter.status),
+      );
+      const cursor = {
         sort() {
-          return {
-            async toArray() {
-              return packageDocuments.filter(
-                (item) =>
-                  item.managerId === filter.managerId &&
-                  item.status !== "archived",
-              );
-            },
-          };
+          results = [...results].sort(
+            (left, right) => right.updatedAt - left.updatedAt,
+          );
+          return cursor;
+        },
+        skip(count) {
+          results = results.slice(count);
+          return cursor;
+        },
+        limit(count) {
+          results = results.slice(0, count);
+          return cursor;
+        },
+        async toArray() {
+          return results;
         },
       };
+      return cursor;
+    },
+    async countDocuments(filter) {
+      return packageDocuments.filter(
+        (item) =>
+          item.managerId === filter.managerId &&
+          (filter.status?.$ne
+            ? item.status !== filter.status.$ne
+            : !filter.status || item.status === filter.status),
+      ).length;
     },
     async insertOne(document) {
       const saved = { ...document, _id: new ObjectId() };
@@ -203,8 +226,9 @@ test("manager package CRUD scopes ownership and archives packages with bookings"
     `${api.baseUrl}/api/manager/packages`,
     managerToken,
   );
-  assert.equal(ownList.body.data.length, 1);
-  assert.equal(ownList.body.data[0].status, "hidden");
+  assert.equal(ownList.body.data.items.length, 1);
+  assert.equal(ownList.body.data.total, 1);
+  assert.equal(ownList.body.data.items[0].status, "hidden");
 
   mock.setBookingExists(true);
   const softDelete = await requestJson(

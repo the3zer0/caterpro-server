@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
+import { z } from "zod";
 import { HttpError } from "../lib/http-error.js";
 import { assertOwnsPackage } from "../middleware/ownership.js";
 import { validateBody } from "../middleware/validate-body.js";
@@ -8,6 +9,19 @@ import {
   packageCreateSchema,
   packageUpdateSchema,
 } from "../schemas/package.js";
+
+const packageListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).max(100_000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+    q: z.string().trim().max(100).optional(),
+    status: z.enum(["published", "hidden"]).optional(),
+  })
+  .strict();
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function toPackageDTO(packageDocument) {
   return {
@@ -80,12 +94,34 @@ export function createManagerPackagesRouter(db) {
   const packages = db.collection("packages");
 
   router.get("/", async (req, res) => {
-    const result = await packages
-      .find({ managerId: req.user.id, status: { $ne: "archived" } })
-      .sort({ updatedAt: -1 })
-      .toArray();
-
-    res.json({ success: true, data: result.map(toPackageDTO) });
+    const parsed = packageListQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new HttpError(400, "Invalid package filters.", z.flattenError(parsed.error));
+    }
+    const { page, limit, q, status } = parsed.data;
+    const filter = { managerId: req.user.id, status: status ?? { $ne: "archived" } };
+    if (q) {
+      const regex = new RegExp(escapeRegex(q), "i");
+      filter.$or = [{ name: { $regex: regex } }, { description: { $regex: regex } }];
+    }
+    const [items, total] = await Promise.all([
+      packages
+        .find(filter)
+        .sort({ updatedAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      packages.countDocuments(filter),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        items: items.map(toPackageDTO),
+        total,
+        page,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
   });
 
   router.post("/", validateBody(packageCreateSchema), async (req, res) => {
