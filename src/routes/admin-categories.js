@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { ObjectId } from "mongodb";
+import { z } from "zod";
 import { HttpError } from "../lib/http-error.js";
 import { parseObjectId } from "../lib/validation.js";
 import { validateBody } from "../middleware/validate-body.js";
@@ -21,13 +22,41 @@ function toCategoryDTO(category) {
   };
 }
 
+const categoryListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).max(100_000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+
 export function createAdminCategoriesRouter(db) {
   const router = Router();
   const categories = db.collection("categories");
 
-  router.get("/", async (_req, res) => {
-    const result = await categories.find({}).sort({ name: 1 }).toArray();
-    res.json({ success: true, data: result.map(toCategoryDTO) });
+  router.get("/", async (req, res) => {
+    const query = categoryListQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      throw new HttpError(400, "Invalid category pagination.", z.flattenError(query.error));
+    }
+    const { page, limit } = query.data;
+    const [items, total] = await Promise.all([
+      categories
+        .find({})
+        .sort({ name: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      categories.countDocuments({}),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        items: items.map(toCategoryDTO),
+        total,
+        page,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
   });
 
   router.post("/", validateBody(categoryCreateSchema), async (req, res) => {

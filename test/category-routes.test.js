@@ -44,14 +44,26 @@ function createCategoryDatabase() {
           };
         }
         if (name === "categories") {
-          return {
-            find() {
-              return {
-                sort() {
-                  return { toArray: async () => categories };
-                },
-              };
+          let results = categories;
+          const cursor = {
+            sort() {
+              return cursor;
             },
+            skip(count) {
+              results = results.slice(count);
+              return cursor;
+            },
+            limit(count) {
+              results = results.slice(0, count);
+              return cursor;
+            },
+            async toArray() {
+              return results;
+            },
+          };
+          return {
+            find: () => cursor,
+            countDocuments: async () => categories.length,
             async insertOne(category) {
               const saved = { ...category, _id: new ObjectId() };
               categories.push(saved);
@@ -163,6 +175,12 @@ test("category routes are public for reads and admin-only for mutations", async 
   );
   assert.equal(create.response.status, 201);
   const categoryId = create.body.data.id;
+  const categoryList = await requestJson(
+    `${api.baseUrl}/api/admin/categories?page=1&limit=1`,
+    adminToken,
+  );
+  assert.equal(categoryList.body.data.total, 1);
+  assert.equal(categoryList.body.data.items[0].id, categoryId);
 
   const update = await requestJson(
     `${api.baseUrl}/api/admin/categories/${categoryId}`,
