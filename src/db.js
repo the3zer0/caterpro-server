@@ -43,6 +43,7 @@ async function openConnection(uri, databaseName, key) {
       db.collection("transactions").createIndex(
         { bookingId: 1 },
         {
+          name: "booking_pending_unique",
           unique: true,
           partialFilterExpression: { status: "Pending" },
         },
@@ -50,12 +51,26 @@ async function openConnection(uri, databaseName, key) {
       db.collection("transactions").createIndex(
         { bookingId: 1 },
         {
+          name: "booking_paid_unique",
           unique: true,
           partialFilterExpression: { status: "Paid" },
         },
       ),
       db.collection("transactions").createIndex({ customerId: 1, createdAt: -1 }),
       db.collection("transactions").createIndex({ managerId: 1, createdAt: -1 }),
+      db.collection("reviews").createIndex(
+        { bookingId: 1 },
+        {
+          name: "review_booking_unique",
+          unique: true,
+          partialFilterExpression: { bookingId: { $type: "string" } },
+        },
+      ),
+      db.collection("reviews").createIndex({ packageId: 1, createdAt: -1 }),
+      db.collection("newsletterSubscribers").createIndex(
+        { email: 1 },
+        { unique: true },
+      ),
       db.collection("reviews").createIndex({
         status: 1,
         isFeatured: 1,

@@ -7,6 +7,7 @@ const customerId = new ObjectId().toString();
 const otherCustomerId = new ObjectId().toString();
 const managerId = new ObjectId().toString();
 const otherManagerId = new ObjectId().toString();
+const adminId = new ObjectId().toString();
 const packageId = new ObjectId();
 const otherPackageId = new ObjectId();
 
@@ -17,11 +18,13 @@ function createMockDatabase() {
       [otherCustomerId, "customer"],
       [managerId, "manager"],
       [otherManagerId, "manager"],
+      [adminId, "admin"],
     ].map(([id, role]) => [
       id,
       {
         _id: new ObjectId(id),
         email: `${id}@example.test`,
+        name: `User ${id.slice(-4)}`,
         role,
         isActive: true,
       },
@@ -59,13 +62,21 @@ function createMockDatabase() {
   ];
   const bookingDocuments = [];
   const notificationDocuments = [];
+  const reviewDocuments = [];
 
   function matches(document, filter) {
     return Object.entries(filter).every(([key, value]) => {
       if (key === "_id") {
         return document._id.equals(value);
       }
-      return document[key] === value;
+      const actual = key
+        .split(".")
+        .reduce((current, part) => current?.[part], document);
+      if (value && typeof value === "object") {
+        if ("$in" in value) return value.$in.includes(actual);
+        if ("$ne" in value) return actual !== value.$ne;
+      }
+      return actual === value;
     });
   }
 
@@ -107,7 +118,12 @@ function createMockDatabase() {
         if (!document) {
           return null;
         }
-        Object.assign(document, update.$set);
+        for (const [path, value] of Object.entries(update.$set)) {
+          const parts = path.split(".");
+          const last = parts.pop();
+          const target = parts.reduce((current, part) => current[part], document);
+          target[last] = value;
+        }
         return document;
       },
       async countDocuments(filter) {
@@ -117,6 +133,8 @@ function createMockDatabase() {
   }
 
   return {
+    users,
+    reviewDocuments,
     bookingDocuments,
     notificationDocuments,
     db: {
@@ -124,6 +142,14 @@ function createMockDatabase() {
         if (name === "user") {
           return {
             findOne: async ({ _id }) => users.get(_id.toString()) ?? null,
+            find: (filter) => ({
+              toArray: async () =>
+                [...users.values()].filter((user) =>
+                  filter._id
+                    ? filter._id.$in.some((id) => id.equals(user._id))
+                    : user.role === filter.role,
+                ),
+            }),
           };
         }
         if (name === "packages") {
@@ -141,6 +167,9 @@ function createMockDatabase() {
         }
         if (name === "bookings") {
           return createCollection(bookingDocuments);
+        }
+        if (name === "reviews") {
+          return createCollection(reviewDocuments);
         }
         if (name === "notifications") {
           return createCollection(notificationDocuments);
@@ -354,4 +383,130 @@ test("customers can cancel only their own pending bookings", async (t) => {
     409,
   );
   assert.equal(mock.notificationDocuments.at(-1).userId, managerId);
+});
+
+async function createBooking(api, customerToken) {
+  const created = await requestJson(`${api.baseUrl}/api/bookings`, customerToken, {
+    method: "POST",
+    body: JSON.stringify(bookingPayload()),
+  });
+  assert.equal(created.response.status, 201);
+  return created.body.data.id;
+}
+
+test("managers see customer contact details and can filter events", async (t) => {
+  const mock = createMockDatabase();
+  const api = await startAuthServer(mock.db);
+  t.after(api.close);
+  const customerToken = await api.createToken(customerId, "customer");
+  const managerToken = await api.createToken(managerId, "manager");
+  await createBooking(api, customerToken);
+  await createBooking(api, customerToken);
+  mock.bookingDocuments[0].status = "Confirmed";
+
+  const events = await requestJson(
+    `${api.baseUrl}/api/manager/bookings?scope=events`,
+    managerToken,
+  );
+  assert.equal(events.body.data.total, 1);
+  assert.equal(events.body.data.items[0].customer.email, `${customerId}@example.test`);
+
+  const pending = await requestJson(
+    `${api.baseUrl}/api/manager/bookings?status=Pending`,
+    managerToken,
+  );
+  assert.equal(pending.body.data.total, 1);
+
+  const own = await requestJson(`${api.baseUrl}/api/customer/bookings`, customerToken);
+  assert.equal("customer" in own.body.data.items[0], false);
+});
+
+test("inactive catering partners cannot be booked", async (t) => {
+  const mock = createMockDatabase();
+  mock.users.get(managerId).isActive = false;
+  const api = await startAuthServer(mock.db);
+  t.after(api.close);
+  const customerToken = await api.createToken(customerId, "customer");
+  const response = await requestJson(`${api.baseUrl}/api/bookings`, customerToken, {
+    method: "POST",
+    body: JSON.stringify(bookingPayload()),
+  });
+  assert.equal(response.response.status, 409);
+});
+
+test("customers review only their own completed bookings, once", async (t) => {
+  const mock = createMockDatabase();
+  const api = await startAuthServer(mock.db);
+  t.after(api.close);
+  const customerToken = await api.createToken(customerId, "customer");
+  const otherToken = await api.createToken(otherCustomerId, "customer");
+  const id = await createBooking(api, customerToken);
+  const url = `${api.baseUrl}/api/customer/bookings/${id}/review`;
+  const send = (token, body) =>
+    requestJson(url, token, { method: "POST", body: JSON.stringify(body) });
+  const review = { rating: 5, comment: "Wonderful food and service." };
+
+  assert.equal((await send(customerToken, review)).response.status, 409);
+  mock.bookingDocuments[0].status = "Completed";
+  assert.equal((await send(otherToken, review)).response.status, 403);
+  assert.equal(
+    (await send(customerToken, { ...review, rating: 6 })).response.status,
+    400,
+  );
+
+  const created = await send(customerToken, review);
+  assert.equal(created.response.status, 201);
+  assert.equal(created.body.data.review.rating, 5);
+  assert.equal(mock.reviewDocuments[0].packageId, packageId.toString());
+  assert.equal(mock.reviewDocuments[0].isFeatured, true);
+  assert.equal((await send(customerToken, review)).response.status, 409);
+  assert.equal(mock.reviewDocuments.length, 1);
+});
+
+test("admins resolve reported issues and cancel suspicious bookings", async (t) => {
+  const mock = createMockDatabase();
+  const api = await startAuthServer(mock.db);
+  t.after(api.close);
+  const customerToken = await api.createToken(customerId, "customer");
+  const managerToken = await api.createToken(managerId, "manager");
+  const adminToken = await api.createToken(adminId, "admin");
+  const id = await createBooking(api, customerToken);
+  const patch = (path, token, body) =>
+    requestJson(`${api.baseUrl}/api/admin/bookings/${id}/${path}`, token, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+
+  const reported = await requestJson(
+    `${api.baseUrl}/api/customer/bookings/${id}/issue`,
+    customerToken,
+    {
+      method: "POST",
+      body: JSON.stringify({ message: "The caterer never contacted me." }),
+    },
+  );
+  assert.equal(reported.response.status, 201);
+  assert.equal(reported.body.data.issue.status, "Open");
+  assert.equal(mock.notificationDocuments.at(-1).userId, adminId);
+
+  assert.equal(
+    (await patch("issue", managerToken, { resolution: "Done" })).response.status,
+    403,
+  );
+  const resolved = await patch("issue", adminToken, {
+    resolution: "We spoke to the caterer.",
+  });
+  assert.equal(resolved.body.data.issue.status, "Resolved");
+  assert.equal(resolved.body.data.customer.id, customerId);
+
+  assert.equal((await patch("cancel", adminToken, {})).response.status, 400);
+  const cancelled = await patch("cancel", adminToken, {
+    reason: "Fraudulent request.",
+  });
+  assert.equal(cancelled.body.data.status, "Cancelled");
+  assert.equal(cancelled.body.data.cancellation.reason, "Fraudulent request.");
+  assert.equal(
+    (await patch("cancel", adminToken, { reason: "Again please." })).response.status,
+    409,
+  );
 });

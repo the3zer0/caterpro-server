@@ -237,7 +237,8 @@ async function bookingsPerManager(db) {
           _id: 0,
           managerId: { $toString: "$_id" },
           managerName: {
-            $ifNull: [
+            $cond: [
+              { $gt: ["$manager.businessName", ""] },
               "$manager.businessName",
               { $ifNull: ["$manager.name", "Unknown manager"] },
             ],

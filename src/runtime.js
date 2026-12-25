@@ -1,3 +1,4 @@
+import { createLocalJWKSet } from "jose";
 import { createApp } from "./create-app.js";
 import { loadConfig } from "./config.js";
 import { connectDatabase } from "./db.js";
@@ -14,6 +15,9 @@ async function initializeRuntime() {
     db,
     auth: {
       jwksUrl: config.authJwksUrl,
+      ...(config.authJwks
+        ? { jwks: createLocalJWKSet(config.authJwks) }
+        : {}),
       issuer: config.authIssuer,
       audience: config.authAudience,
     },

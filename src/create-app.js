@@ -7,6 +7,7 @@ import { createAdminCategoriesRouter } from "./routes/admin-categories.js";
 import { createCategoriesRouter } from "./routes/categories.js";
 import { createManagerPackagesRouter } from "./routes/manager-packages.js";
 import { createFeaturedReviewsRouter } from "./routes/featured-reviews.js";
+import { createPublicFormsRouter } from "./routes/public-forms.js";
 import { createPublicPackagesRouter } from "./routes/public-packages.js";
 import {
   createCustomerBookingsRouter,
@@ -55,6 +56,8 @@ export function createApp({
   const allowedHeaders = new Set(["authorization", "content-type"]);
 
   app.disable("x-powered-by");
+  // Vercel terminates TLS in front of the app; use the forwarded client IP.
+  app.set("trust proxy", 1);
   app.use((req, res, next) => {
     const origin = req.get("origin");
 
@@ -106,6 +109,7 @@ export function createApp({
   app.use("/api/categories", createCategoriesRouter(db));
   app.use("/api/packages", createPublicPackagesRouter(db));
   app.use("/api/reviews", createFeaturedReviewsRouter(db));
+  app.use("/api/public", createPublicFormsRouter(db));
   app.use(
     "/api/admin/categories",
     verifyJwt,

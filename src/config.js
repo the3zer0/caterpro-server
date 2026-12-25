@@ -58,6 +58,10 @@ const configSchema = z.object({
     (value) => (value === "" ? undefined : value),
     z.string().url().optional(),
   ),
+  BETTER_AUTH_JWKS: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
   BETTER_AUTH_AUDIENCE: z.string().min(1),
   GEMINI_API_KEY: z.preprocess(
     (value) => (value === "" ? undefined : value),
@@ -126,6 +130,21 @@ export function loadConfig(env = process.env) {
     );
   }
 
+  let authJwks;
+  if (result.data.BETTER_AUTH_JWKS) {
+    try {
+      authJwks = JSON.parse(result.data.BETTER_AUTH_JWKS);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw new Error("BETTER_AUTH_JWKS must be valid JSON.", { cause: error });
+      }
+      throw error;
+    }
+    if (!authJwks || !Array.isArray(authJwks.keys) || authJwks.keys.length === 0) {
+      throw new Error("BETTER_AUTH_JWKS must contain a non-empty keys array.");
+    }
+  }
+
   return {
     port: result.data.PORT,
     clientOrigins: [...new Set(result.data.CLIENT_ORIGIN)],
@@ -136,6 +155,7 @@ export function loadConfig(env = process.env) {
     authJwksUrl:
       result.data.BETTER_AUTH_JWKS_URL ??
       new URL("/api/auth/jwks", result.data.BETTER_AUTH_URL).toString(),
+    authJwks,
     authAudience: result.data.BETTER_AUTH_AUDIENCE,
     adminEmail: result.data.ADMIN_EMAIL?.trim().toLowerCase(),
     chatConfig: {

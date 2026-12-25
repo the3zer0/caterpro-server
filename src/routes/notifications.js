@@ -11,7 +11,7 @@ function toNotificationDTO(notification) {
     type: notification.type,
     title: notification.title,
     message: notification.message,
-    bookingId: notification.bookingId,
+    ...(notification.bookingId ? { bookingId: notification.bookingId } : {}),
     read: notification.read,
     createdAt: notification.createdAt,
     ...(notification.readAt ? { readAt: notification.readAt } : {}),
@@ -26,6 +26,7 @@ export function createNotificationsRouter(db) {
       .collection("notifications")
       .find({ userId: req.user.id })
       .sort({ createdAt: -1 })
+      .limit(50)
       .toArray();
     res.json({ success: true, data: result.map(toNotificationDTO) });
   });

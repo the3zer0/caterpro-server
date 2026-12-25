@@ -2,6 +2,7 @@ import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { HttpError } from "../lib/http-error.js";
+import { usersById } from "../lib/people.js";
 import { parseObjectId } from "../lib/validation.js";
 import { validateBody } from "../middleware/validate-body.js";
 import {
@@ -10,13 +11,55 @@ import {
   bookingDecisionSchema,
   bookingProgressSchema,
 } from "../schemas/booking.js";
+import { issueCreateSchema, reviewCreateSchema } from "../schemas/engagement.js";
+
+const bookingStatuses = [
+  "Pending",
+  "Confirmed",
+  "Preparation",
+  "In Progress",
+  "Completed",
+  "Cancelled",
+  "Rejected",
+];
 
 const bookingListQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).max(100_000).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(25),
+    status: z.enum(bookingStatuses).optional(),
+    scope: z.enum(["events"]).optional(),
   })
   .strict();
+
+const eventStatuses = ["Confirmed", "Preparation", "In Progress", "Completed"];
+
+function statusFilter({ status, scope }) {
+  if (status) return { status };
+  return scope === "events" ? { status: { $in: eventStatuses } } : {};
+}
+
+/** Adds the contact details a manager needs to serve their own booking. */
+async function withCustomers(db, bookings) {
+  const users = await usersById(
+    db,
+    bookings.map((booking) => booking.customerId),
+  );
+  return bookings.map((booking) => {
+    const customer = users.get(booking.customerId);
+    return {
+      ...booking,
+      customer: customer
+        ? {
+            id: booking.customerId,
+            name: customer.name ?? "",
+            email: customer.email ?? "",
+            phone: customer.phone ?? "",
+          }
+        : null,
+    };
+  });
+}
 
 function parseBookingListQuery(query) {
   const parsed = bookingListQuerySchema.safeParse(query);
@@ -63,6 +106,9 @@ export function toBookingDTO(booking) {
     createdAt: booking.createdAt,
     updatedAt: booking.updatedAt,
     ...(booking.completedAt ? { completedAt: booking.completedAt } : {}),
+    ...(booking.review ? { review: booking.review } : {}),
+    ...(booking.issue ? { issue: booking.issue } : {}),
+    ...(booking.cancellation ? { cancellation: booking.cancellation } : {}),
   };
 }
 
@@ -78,7 +124,7 @@ function toNotification(recipientId, booking, title, message) {
   };
 }
 
-async function notify(db, recipientId, booking, title, message) {
+export async function notify(db, recipientId, booking, title, message) {
   await db.collection("notifications").insertOne(
     toNotification(recipientId, booking, title, message),
   );
@@ -114,6 +160,12 @@ export function createCustomerBookingsRouter(db) {
 
     if (!packageDocument) {
       throw new HttpError(404, "Available package not found.");
+    }
+    const manager = await db.collection("user").findOne({
+      _id: new ObjectId(packageDocument.managerId),
+    });
+    if (!manager || manager.isActive === false || manager.role !== "manager") {
+      throw new HttpError(409, "This catering partner is not accepting bookings right now.");
     }
     if (fields.guestCount < packageDocument.minGuests) {
       throw new HttpError(
@@ -169,14 +221,14 @@ export function createCustomerBookingsRouter(db) {
   });
 
   router.get("/", async (req, res) => {
-    const { page, limit } = parseBookingListQuery(req.query);
+    const query = parseBookingListQuery(req.query);
     res.json({
       success: true,
       data: await paginatedBookings(
         db,
-        { customerId: req.user.id },
-        page,
-        limit,
+        { customerId: req.user.id, ...statusFilter(query) },
+        query.page,
+        query.limit,
       ),
     });
   });
@@ -222,6 +274,106 @@ export function createCustomerBookingsRouter(db) {
     },
   );
 
+  router.post(
+    "/:id/review",
+    validateBody(reviewCreateSchema),
+    async (req, res) => {
+      const id = parseObjectId(req.params.id, "booking id");
+      const booking = await getBookingForUser(db, id, "customerId", req.user.id);
+      if (booking.status !== "Completed") {
+        throw conflict("You can review a booking after the event is completed.");
+      }
+      if (booking.review) {
+        throw conflict("You have already reviewed this booking.");
+      }
+
+      const now = new Date();
+      const { rating, comment } = req.validatedBody;
+      const customer = await db
+        .collection("user")
+        .findOne({ _id: new ObjectId(req.user.id) });
+      try {
+        // The unique bookingId index stops concurrent duplicate reviews.
+        await db.collection("reviews").insertOne({
+          bookingId: id,
+          packageId: booking.packageId,
+          customerId: booking.customerId,
+          managerId: booking.managerId,
+          name: customer?.name || "CaterPro customer",
+          image: customer?.image ?? "",
+          rating,
+          comment,
+          status: "approved",
+          isFeatured: rating >= 4,
+          createdAt: now,
+        });
+      } catch (error) {
+        if (error?.code !== 11000) throw error;
+        throw conflict("You have already reviewed this booking.");
+      }
+      const result = await db.collection("bookings").findOneAndUpdate(
+        { _id: new ObjectId(id), customerId: req.user.id },
+        { $set: { review: { rating, comment, createdAt: now } } },
+        { returnDocument: "after" },
+      );
+      if (!result) throw conflict();
+
+      await notify(
+        db,
+        result.managerId,
+        result,
+        "New customer review",
+        `A customer rated ${result.packageSnapshot.name} ${rating} out of 5.`,
+      );
+      res.status(201).json({ success: true, data: toBookingDTO(result) });
+    },
+  );
+
+  router.post(
+    "/:id/issue",
+    validateBody(issueCreateSchema),
+    async (req, res) => {
+      const id = parseObjectId(req.params.id, "booking id");
+      const booking = await getBookingForUser(db, id, "customerId", req.user.id);
+      if (booking.issue?.status === "Open") {
+        throw conflict("An issue is already open for this booking.");
+      }
+      const now = new Date();
+      const result = await db.collection("bookings").findOneAndUpdate(
+        { _id: new ObjectId(id), customerId: req.user.id },
+        {
+          $set: {
+            issue: {
+              message: req.validatedBody.message,
+              status: "Open",
+              reportedAt: now,
+            },
+            updatedAt: now,
+          },
+        },
+        { returnDocument: "after" },
+      );
+      if (!result) throw conflict();
+
+      const admins = await db
+        .collection("user")
+        .find({ role: "admin", isActive: { $ne: false } })
+        .toArray();
+      await Promise.all(
+        admins.map((admin) =>
+          notify(
+            db,
+            admin._id.toString(),
+            result,
+            "Booking issue reported",
+            `A customer reported a problem with ${result.packageSnapshot.name}.`,
+          ),
+        ),
+      );
+      res.status(201).json({ success: true, data: toBookingDTO(result) });
+    },
+  );
+
   return router;
 }
 
@@ -229,22 +381,24 @@ export function createManagerBookingsRouter(db) {
   const router = Router();
 
   router.get("/", async (req, res) => {
-    const { page, limit } = parseBookingListQuery(req.query);
+    const query = parseBookingListQuery(req.query);
+    const result = await paginatedBookings(
+      db,
+      { managerId: req.user.id, ...statusFilter(query) },
+      query.page,
+      query.limit,
+    );
     res.json({
       success: true,
-      data: await paginatedBookings(
-        db,
-        { managerId: req.user.id },
-        page,
-        limit,
-      ),
+      data: { ...result, items: await withCustomers(db, result.items) },
     });
   });
 
   router.get("/:id", async (req, res) => {
     const id = parseObjectId(req.params.id, "booking id");
     const booking = await getBookingForUser(db, id, "managerId", req.user.id);
-    res.json({ success: true, data: toBookingDTO(booking) });
+    const [data] = await withCustomers(db, [toBookingDTO(booking)]);
+    res.json({ success: true, data });
   });
 
   router.patch(
