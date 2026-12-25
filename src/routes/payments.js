@@ -107,7 +107,9 @@ function providerPaymentMatches(record, transaction, storeId) {
   return (
     (record?.tran_id === transaction.transactionId ||
       record?.trans_id === transaction.transactionId) &&
-    record?.store_id === storeId &&
+    // SSLCommerz omits store_id from validation responses. The lookup itself is
+    // authenticated with our store credentials, so only reject a mismatch.
+    (record?.store_id === undefined || record.store_id === storeId) &&
     typeof record?.currency === "string" &&
     record.currency.toUpperCase() === transaction.currency &&
     parseProviderAmount(record.amount) ===

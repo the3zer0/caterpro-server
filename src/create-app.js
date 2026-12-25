@@ -54,6 +54,15 @@ export function createApp({
     "OPTIONS",
   ]);
   const allowedHeaders = new Set(["authorization", "content-type"]);
+  // SSLCommerz returns the customer with a cross-site form POST, so these
+  // requests carry the gateway's origin. They need no CORS access: the payment
+  // is always verified with SSLCommerz before anything changes.
+  const paymentReturnPaths = new Set([
+    "/api/payments/success",
+    "/api/payments/fail",
+    "/api/payments/cancel",
+    "/api/payments/ipn",
+  ]);
 
   app.disable("x-powered-by");
   // Vercel terminates TLS in front of the app; use the forwarded client IP.
@@ -62,6 +71,9 @@ export function createApp({
     const origin = req.get("origin");
 
     if (origin && !allowedClientOrigins.has(origin)) {
+      if (req.method === "POST" && paymentReturnPaths.has(req.path)) {
+        return next();
+      }
       return next(new HttpError(403, "This origin is not allowed."));
     }
 

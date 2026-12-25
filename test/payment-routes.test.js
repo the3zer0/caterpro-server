@@ -337,7 +337,11 @@ async function requestCallback(url, fields) {
   return fetch(url, {
     method: "POST",
     redirect: "manual",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      // The browser sends the gateway's origin when it returns the customer.
+      Origin: "https://sandbox.sslcommerz.com",
+    },
     body: new URLSearchParams(fields),
   });
 }
@@ -430,7 +434,6 @@ test("payment callback validates the provider, atomically marks paid, and is ide
     val_id: "VALIDATION-1",
     amount: "5000.00",
     currency: "BDT",
-    store_id: "sandbox-store",
   };
   provider.setValidationResponse(verifiedProviderRecord);
 
@@ -644,4 +647,58 @@ test("payment histories are role-scoped and admin filters paginate", async (t) =
       .body.data.total,
     0,
   );
+});
+
+test("only payment returns accept other origins, and another store's payment is refused", async (t) => {
+  const mock = createPaymentDatabase();
+  const provider = createProviderFetch();
+  const api = await startAuthServer(mock.db, {
+    mongoClient: mock.mongoClient,
+    paymentConfig: {
+      storeId: "sandbox-store",
+      storePassword: "sandbox-password",
+      serverUrl: "https://api.caterpro.example",
+    },
+    paymentFetch: provider.fetchImpl,
+  });
+  t.after(api.close);
+  const customerToken = await api.createToken(customerId.toString(), "customer");
+  await initializePayment(api, customerToken);
+  const transaction = mock.transactionDocuments[0];
+  const gatewayOrigin = { Origin: "https://sandbox.sslcommerz.com" };
+
+  const blockedInit = await requestJson(
+    `${api.baseUrl}/api/payments/init`,
+    customerToken,
+    {
+      method: "POST",
+      headers: gatewayOrigin,
+      body: JSON.stringify({ bookingId: bookingId.toString() }),
+    },
+  );
+  assert.equal(blockedInit.response.status, 403);
+  const blockedRead = await requestJson(
+    `${api.baseUrl}/api/categories`,
+    null,
+    { headers: gatewayOrigin },
+  );
+  assert.equal(blockedRead.response.status, 403);
+
+  provider.setValidationResponse({
+    status: "VALID",
+    tran_id: transaction.transactionId,
+    val_id: "VALIDATION-OTHER-STORE",
+    amount: "5000.00",
+    currency: "BDT",
+    store_id: "another-store",
+  });
+  const otherStore = await requestCallback(
+    `${api.baseUrl}/api/payments/success`,
+    { tran_id: transaction.transactionId, val_id: "VALIDATION-OTHER-STORE" },
+  );
+  assert.equal(otherStore.status, 303);
+  assert.equal(otherStore.headers.get("access-control-allow-origin"), null);
+  assert.match(otherStore.headers.get("location"), /\/payment\/failed/);
+  assert.equal(mock.transactionDocuments[0].status, "Pending");
+  assert.equal(mock.bookingDocuments[0].paymentStatus, "Unpaid");
 });
