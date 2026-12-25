@@ -4,7 +4,9 @@
 catalog visibility, authorization, booking totals and state transitions,
 notifications, analytics, AI package grounding, and payment verification.
 
-**Live URL:** https://caterpro-server-mdayatmahmud101-4703.vercel.app
+**Live URL:** https://caterpro-server-zeta.vercel.app
+
+**Client:** https://caterpro-client-two.vercel.app
 
 ## Features and packages
 
@@ -24,8 +26,10 @@ Copy `.env.example` to `.env`; do not commit real values.
 | `MONGODB_URI`, `MONGODB_DB` | Atlas connection string and database name. |
 | `BETTER_AUTH_URL` | Exact public client origin; this is the JWT issuer. |
 | `BETTER_AUTH_JWKS_URL` | Client JWKS endpoint: `https://<client-domain>/api/auth/jwks`. |
+| `BETTER_AUTH_JWKS` | Optional public JWKS JSON to verify tokens locally when the server cannot fetch the client endpoint. Keep the key set current when BetterAuth rotates keys. |
 | `BETTER_AUTH_AUDIENCE` | JWT audience; must exactly match the client configuration, e.g. `caterpro-api`. |
 | `ADMIN_EMAIL` | Existing registered account to promote when running `npm run seed:admin`. |
+| `DEMO_MANAGER_EMAIL` | Existing manager account that owns the packages added by `npm run seed:demo`. Not needed at runtime. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional Gemini credentials/model; the key remains server-side. |
 | `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD` | SSLCommerz sandbox credentials; configure both or neither. |
 | `SERVER_PUBLIC_URL` | Exact public HTTPS server origin used for gateway callbacks. |
@@ -74,6 +78,12 @@ Inactive accounts cannot start a session and are rejected by protected APIs.
 New self-registered accounts receive the `customer` role. Managers are
 authorized by an admin. Do not grant roles from client-submitted fields.
 
+### Starter catalog
+
+`DEMO_MANAGER_EMAIL=manager@example.com npm run seed:demo` adds six categories
+and eight packages for an existing manager. It can be run again without
+creating duplicates, and it does not overwrite existing packages.
+
 ## API overview
 
 - `GET /api/health` — deployment health response.
@@ -87,6 +97,14 @@ authorized by an admin. Do not grant roles from client-submitted fields.
   booking creation and role/ownership-scoped booking workflows.
 - `/api/customer/stats`, `/api/manager/stats`, `/api/admin/stats` and matching
   `/dashboard` aliases — server-side aggregation data.
+- `GET /api/packages/:id/reviews` — reviews of one published package.
+- `POST /api/customer/bookings/:id/review` — one review for a completed booking.
+- `POST /api/customer/bookings/:id/issue` and
+  `PATCH /api/admin/bookings/:id/issue` — report and resolve booking issues.
+- `PATCH /api/admin/bookings/:id/cancel` — cancel an inappropriate or
+  fraudulent booking with a reason.
+- `POST /api/public/contact`, `POST /api/public/newsletter` — rate-limited
+  public forms.
 - `/api/me`, `/api/notifications` — own profile and notifications.
 - `/api/admin/managers`, `/api/admin/customers`, `/api/admin/users`,
   `/api/admin/packages`, `/api/admin/bookings`, and `/api/admin/transactions`
@@ -131,6 +149,7 @@ production payment readiness until those checks pass.
 - Set client `BETTER_AUTH_URL` and `NEXT_PUBLIC_APP_URL` to the same deployed
   client origin; add that origin to `CLIENT_ORIGIN`.
 - Set `BETTER_AUTH_JWKS_URL` to the deployed client's `/api/auth/jwks`.
+- If the API runtime cannot fetch that endpoint, set `BETTER_AUTH_JWKS` to its public JWKS JSON.
 - Set `SERVER_PUBLIC_URL` to the deployed API origin before enabling payments.
 - Verify `/api/health`, CORS preflight from each intended client origin,
   production JWT verification, all payment callbacks, and reloads of client
