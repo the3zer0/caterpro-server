@@ -46,6 +46,7 @@ export const adminBookingListQuerySchema = z
     paymentStatus: z
       .enum(["Unpaid", "Pending", "Paid", "Failed", "Refunded"])
       .optional(),
+    issue: z.enum(["Open", "Resolved"]).optional(),
     eventDateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     eventDateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   })

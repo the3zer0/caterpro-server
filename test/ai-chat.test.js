@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ObjectId } from "mongodb";
-import { extractChatDetails } from "../src/routes/ai-chat.js";
+import { conversationDetails, extractChatDetails } from "../src/routes/ai-chat.js";
 import { startAuthServer } from "../test-support/auth-server.js";
 
 function createChatDb({
@@ -69,6 +69,17 @@ test("extracts budget and guest count for the recommended per-person ceiling", (
     foodPreferences: ["vegetarian"],
   });
   assert.equal(Math.floor(details.budget / details.guestCount), 500);
+});
+
+test("follow-up messages keep earlier guest count and budget", () => {
+  const details = conversationDetails([
+    { role: "user", content: "Wedding for 80 guests, 40,000 BDT" },
+    { role: "assistant", content: "Here is one option." },
+    { role: "user", content: "Make it 100 guests please" },
+  ]);
+  assert.equal(details.guestCount, 100);
+  assert.equal(details.budget, 40_000);
+  assert.equal(details.eventType, "wedding");
 });
 
 test("AI chat only sends eligible database packages and server-calculated totals", async (t) => {

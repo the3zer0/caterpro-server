@@ -70,7 +70,9 @@ function compare(actual, condition) {
       if (operator === "$lt") return actual < value;
       if (operator === "$lte") return actual <= value;
       if (operator === "$ne") return actual !== value;
-      if (operator === "$in") return value.includes(actual);
+      if (operator === "$in") {
+        return value.some((item) => String(item) === String(actual));
+      }
       if (operator === "$regex") {
         return new RegExp(value, condition.$options ?? "").test(String(actual ?? ""));
       }
@@ -86,7 +88,9 @@ function compare(actual, condition) {
 
 function matches(document, filter) {
   return Object.entries(filter).every(([key, value]) =>
-    compare(document[key], value),
+    key === "$or"
+      ? value.some((branch) => matches(document, branch))
+      : compare(document[key], value),
   );
 }
 
@@ -624,4 +628,20 @@ test("payment histories are role-scoped and admin filters paginate", async (t) =
   );
   assert.equal(adminPayments.body.data.total, 1);
   assert.equal(adminPayments.body.data.items[0].transactionId, "CP-FAILED-2");
+  assert.equal(adminPayments.body.data.items[0].customer.name, "Other Customer");
+  assert.equal("email" in adminPayments.body.data.items[0].manager, true);
+
+  const byCustomerName = await requestJson(
+    `${api.baseUrl}/api/admin/transactions?q=${encodeURIComponent("test cust")}`,
+    adminToken,
+  );
+  assert.deepEqual(
+    byCustomerName.body.data.items.map((item) => item.transactionId),
+    ["CP-PAID-1"],
+  );
+  assert.equal(
+    (await requestJson(`${api.baseUrl}/api/admin/transactions?status=Refunded`, adminToken))
+      .body.data.total,
+    0,
+  );
 });

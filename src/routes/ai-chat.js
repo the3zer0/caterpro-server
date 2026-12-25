@@ -59,6 +59,7 @@ const preferencePatterns = [
 ];
 
 const eventTypes = [
+  "outdoor",
   "baby shower",
   "family gathering",
   "birthday",
@@ -115,6 +116,23 @@ export function extractChatDetails(text) {
     ...(eventType ? { eventType } : {}),
     foodPreferences,
   };
+}
+
+/** Later messages refine earlier ones, so follow-ups keep guests and budget. */
+export function conversationDetails(messages) {
+  return messages
+    .filter((message) => message.role === "user")
+    .map((message) => extractChatDetails(message.content))
+    .reduce(
+      (merged, details) => ({
+        ...merged,
+        ...details,
+        foodPreferences: details.foodPreferences.length
+          ? details.foodPreferences
+          : merged.foodPreferences,
+      }),
+      { foodPreferences: [] },
+    );
 }
 
 function optionalAuthentication(verifyJwt) {
@@ -186,7 +204,28 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * Tries the full request first, then relaxes the event type and food
+ * preferences. Guest minimum and budget are never relaxed.
+ */
 async function findPackages(db, details) {
+  const exact = await queryPackages(db, details);
+  if (exact.length || (!details.eventType && !details.foodPreferences.length)) {
+    return { packages: exact, exactMatch: true };
+  }
+  const { eventType: _eventType, ...withoutEvent } = details;
+  if (details.eventType) {
+    const packages = await queryPackages(db, withoutEvent);
+    if (packages.length) return { packages, exactMatch: false };
+  }
+  const packages = await queryPackages(db, {
+    ...withoutEvent,
+    foodPreferences: [],
+  });
+  return { packages, exactMatch: false };
+}
+
+async function queryPackages(db, details) {
   const filter = {
     status: "published",
     availability: "available",
@@ -277,7 +316,7 @@ async function findPackages(db, details) {
   });
 }
 
-function buildSystemInstruction(details, packages) {
+function buildSystemInstruction(details, packages, exactMatch) {
   const budgetContext = {
     guestCount: details.guestCount ?? null,
     budget: details.budget ?? null,
@@ -297,7 +336,11 @@ function buildSystemInstruction(details, packages) {
     "Do not calculate or estimate totals. Repeat an estimated total only when the server provided estimatedTotal; otherwise state only the per-person price.",
     "When recommending a package, include its exact id. The client will show the matching package card.",
     "If no packages are provided, say that no published available packages match the known requirements and suggest adjusting the budget or guest count.",
-    "Booking FAQ: customers send a booking request; the manager accepts or rejects it. Payment is due only after the service is completed. No advance payment is required.",
+    exactMatch
+      ? "The packages below match every known requirement."
+      : "The packages below fit the budget and guest count but do NOT match every event-type or food preference. Say this clearly before suggesting them.",
+    "When asked for menu combinations, only combine dishes listed in menuSummary, and name the package they belong to.",
+    "Booking FAQ: customers send a booking request; the manager accepts or rejects it. Payment is due only after the service is completed, in one online payment through SSLCommerz. No advance or partial payment exists. The price per person is fixed and not negotiable. Customers can cancel while a request is Pending.",
     "Keep replies friendly and short. Do not claim a booking has been placed or a payment has been made.",
     `PARSED REQUEST DETAILS (server-derived): ${JSON.stringify(budgetContext)}`,
     `CURRENT AVAILABLE PACKAGES (server-filtered): ${JSON.stringify(packages)}`,
@@ -326,7 +369,7 @@ export function createAiChatRouter({
   apiKey,
   model,
   generateContent,
-  timeoutMs = 12_000,
+  timeoutMs = 20_000,
 }) {
   const router = Router();
   const client = apiKey ? new GoogleGenAI({ apiKey }) : null;
@@ -355,8 +398,8 @@ export function createAiChatRouter({
         throw new HttpError(400, "Include a user message to start the chat.");
       }
 
-      const details = extractChatDetails(lastUserMessage);
-      const packages = await findPackages(db, details);
+      const details = conversationDetails(parsed.data.messages);
+      const { packages, exactMatch } = await findPackages(db, details);
 
       if (!callModel || !model) {
         return res.json({
@@ -376,9 +419,9 @@ export function createAiChatRouter({
             parts: [{ text: message.content }],
           })),
           config: {
-            systemInstruction: buildSystemInstruction(details, packages),
+            systemInstruction: buildSystemInstruction(details, packages, exactMatch),
             temperature: 0.2,
-            maxOutputTokens: 350,
+            maxOutputTokens: 700,
             abortSignal: controller.signal,
           },
         });

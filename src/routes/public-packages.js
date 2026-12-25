@@ -62,6 +62,25 @@ function toPublicPackage(packageDocument) {
   };
 }
 
+/** Package cards show the category name, so resolve it in one query. */
+async function withCategoryNames(db, packageDocuments) {
+  const ids = [
+    ...new Map(
+      packageDocuments.map((item) => [item.categoryId.toString(), item.categoryId]),
+    ).values(),
+  ];
+  const categories = ids.length
+    ? await db.collection("categories").find({ _id: { $in: ids } }).toArray()
+    : [];
+  const names = new Map(
+    categories.map((category) => [category._id.toString(), category.name]),
+  );
+  return packageDocuments.map((item) => ({
+    ...toPublicPackage(item),
+    categoryName: names.get(item.categoryId.toString()) ?? "",
+  }));
+}
+
 function emptyPage(page) {
   return { items: [], total: 0, page, totalPages: 0 };
 }
@@ -95,10 +114,7 @@ export function createPublicPackagesRouter(db) {
 
     if (query.q) {
       const regex = new RegExp(escapeRegex(query.q), "i");
-      filter.$or = [
-        { name: { $regex: regex } },
-        { description: { $regex: regex } },
-      ];
+      filter.name = { $regex: regex };
     }
 
     if (query.minPrice !== undefined || query.maxPrice !== undefined) {
@@ -125,7 +141,7 @@ export function createPublicPackagesRouter(db) {
     ]);
 
     res.json({
-      items: items.map(toPublicPackage),
+      items: await withCategoryNames(db, items),
       total,
       page: query.page,
       totalPages: Math.ceil(total / query.limit),
@@ -142,7 +158,47 @@ export function createPublicPackagesRouter(db) {
 
     res.json({
       success: true,
-      data: items.map(toPublicPackage),
+      data: await withCategoryNames(db, items),
+    });
+  });
+
+  router.get("/:id/reviews", async (req, res) => {
+    const id = parseObjectId(req.params.id, "package id");
+    const [summary] = await db
+      .collection("reviews")
+      .aggregate([
+        { $match: { packageId: id, status: "approved" } },
+        { $sort: { createdAt: -1 } },
+        {
+          $group: {
+            _id: null,
+            average: { $avg: "$rating" },
+            total: { $sum: 1 },
+            items: {
+              $push: {
+                id: { $toString: "$_id" },
+                name: "$name",
+                image: "$image",
+                rating: "$rating",
+                comment: "$comment",
+                createdAt: "$createdAt",
+              },
+            },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            average: { $round: ["$average", 1] },
+            total: 1,
+            items: { $slice: ["$items", 12] },
+          },
+        },
+      ])
+      .toArray();
+    res.json({
+      success: true,
+      data: summary ?? { average: 0, total: 0, items: [] },
     });
   });
 

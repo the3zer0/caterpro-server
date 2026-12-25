@@ -3,6 +3,7 @@ import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { HttpError } from "../lib/http-error.js";
+import { displayName, usersById } from "../lib/people.js";
 import { requireRole } from "../middleware/require-role.js";
 import { validateBody } from "../middleware/validate-body.js";
 import {
@@ -499,7 +500,38 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function paginatedTransactions(db, filter, page, limit) {
+function toPerson(user) {
+  return user ? { name: displayName(user), email: user.email ?? "" } : null;
+}
+
+async function withPeople(db, transactions) {
+  const users = await usersById(
+    db,
+    transactions.flatMap((item) => [item.customerId, item.managerId]),
+  );
+  return transactions.map((item) => ({
+    ...toTransactionDTO(item),
+    customer: toPerson(users.get(item.customerId)),
+    manager: toPerson(users.get(item.managerId)),
+  }));
+}
+
+/** Matches a transaction id, or a customer by name or email. */
+async function transactionSearch(db, q) {
+  const regex = { $regex: escapeRegex(q), $options: "i" };
+  const customers = await db
+    .collection("user")
+    .find({ $or: [{ name: regex }, { email: regex }] })
+    .toArray();
+  return {
+    $or: [
+      { transactionId: regex },
+      { customerId: { $in: customers.map((user) => user._id.toString()) } },
+    ],
+  };
+}
+
+async function paginatedTransactions(db, filter, page, limit, people = false) {
   const collection = db.collection("transactions");
   const [items, total] = await Promise.all([
     collection
@@ -511,7 +543,7 @@ async function paginatedTransactions(db, filter, page, limit) {
     collection.countDocuments(filter),
   ]);
   return {
-    items: items.map(toTransactionDTO),
+    items: people ? await withPeople(db, items) : items.map(toTransactionDTO),
     total,
     page,
     totalPages: Math.ceil(total / limit),
@@ -595,32 +627,8 @@ async function transactionDetails(db, transaction) {
         .collection("bookings")
         .findOne({ _id: new ObjectId(transaction.bookingId) })
     : null;
-  const ids = [transaction.customerId, transaction.managerId]
-    .filter((id) => ObjectId.isValid(id))
-    .map((id) => new ObjectId(id));
-  const users = ids.length
-    ? await db.collection("user").find({ _id: { $in: ids } }).toArray()
-    : [];
-  const byId = new Map(users.map((user) => [user._id.toString(), user]));
-  return {
-    ...toTransactionDTO(transaction),
-    booking: booking ? toBookingDTO(booking) : null,
-    customer: byId.has(transaction.customerId)
-      ? {
-          name: byId.get(transaction.customerId).name ?? "",
-          email: byId.get(transaction.customerId).email ?? "",
-        }
-      : null,
-    manager: byId.has(transaction.managerId)
-      ? {
-          name:
-            byId.get(transaction.managerId).businessName ??
-            byId.get(transaction.managerId).name ??
-            "",
-          email: byId.get(transaction.managerId).email ?? "",
-        }
-      : null,
-  };
+  const [withNames] = await withPeople(db, [transaction]);
+  return { ...withNames, booking: booking ? toBookingDTO(booking) : null };
 }
 
 export function createPaymentsRouter({
@@ -870,10 +878,10 @@ export function createManagerPaymentsRouter({ db, verifyJwt }) {
     const { page, limit, status, q } = parsePaginationQuery(req);
     const filter = { managerId: req.user.id };
     if (status) filter.status = status;
-    if (q) filter.transactionId = { $regex: escapeRegex(q), $options: "i" };
+    if (q) Object.assign(filter, await transactionSearch(db, q));
     res.json({
       success: true,
-      data: await paginatedTransactions(db, filter, page, limit),
+      data: await paginatedTransactions(db, filter, page, limit, true),
     });
   });
   router.get("/summary", async (req, res) => {
@@ -946,12 +954,10 @@ export function createAdminTransactionsRouter({ db, verifyJwt }) {
     if (status) {
       filter.status = status;
     }
-    if (q) {
-      filter.transactionId = { $regex: escapeRegex(q), $options: "i" };
-    }
+    if (q) Object.assign(filter, await transactionSearch(db, q));
     res.json({
       success: true,
-      data: await paginatedTransactions(db, filter, page, limit),
+      data: await paginatedTransactions(db, filter, page, limit, true),
     });
   });
   return router;

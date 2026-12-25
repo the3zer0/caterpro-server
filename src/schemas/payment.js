@@ -6,7 +6,12 @@ export const paymentInitSchema = z
   })
   .strict();
 
-export const paymentStatusSchema = z.enum(["Pending", "Paid", "Failed"]);
+export const paymentStatusSchema = z.enum([
+  "Pending",
+  "Paid",
+  "Failed",
+  "Refunded",
+]);
 
 export const transactionPageSchema = z
   .object({

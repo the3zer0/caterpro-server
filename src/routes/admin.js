@@ -2,6 +2,7 @@ import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { z } from "zod";
 import { HttpError } from "../lib/http-error.js";
+import { displayName, usersById } from "../lib/people.js";
 import { parseObjectId } from "../lib/validation.js";
 import { validateBody } from "../middleware/validate-body.js";
 import {
@@ -14,7 +15,8 @@ import {
   adminUserListQuerySchema,
   adminUserRoleSchema,
 } from "../schemas/admin.js";
-import { toBookingDTO } from "./bookings.js";
+import { adminCancelSchema, issueResolveSchema } from "../schemas/engagement.js";
+import { notify, toBookingDTO } from "./bookings.js";
 
 function parseQuery(schema, query, message) {
   const parsed = schema.safeParse(query);
@@ -106,18 +108,6 @@ async function paginatedQuery(collection, filter, page, limit, sort) {
   };
 }
 
-async function usersById(db, ids) {
-  const objectIds = ids
-    .filter((id) => /^[\da-f]{24}$/i.test(id))
-    .map((id) => new ObjectId(id));
-  if (!objectIds.length) return new Map();
-  const users = await db
-    .collection("user")
-    .find({ _id: { $in: objectIds } })
-    .toArray();
-  return new Map(users.map((user) => [user._id.toString(), user]));
-}
-
 async function decorateBookings(db, bookings) {
   const ids = [
     ...new Set(
@@ -137,10 +127,7 @@ async function decorateBookings(db, bookings) {
     manager: users.has(booking.managerId)
       ? {
           id: booking.managerId,
-          name:
-            users.get(booking.managerId).businessName ??
-            users.get(booking.managerId).name ??
-            "",
+          name: displayName(users.get(booking.managerId)),
           email: users.get(booking.managerId).email ?? "",
         }
       : null,
@@ -483,6 +470,7 @@ export function createAdminRouter(db) {
     if (query.managerId) filter.managerId = query.managerId;
     if (query.status) filter.status = query.status;
     if (query.paymentStatus) filter.paymentStatus = query.paymentStatus;
+    if (query.issue) filter["issue.status"] = query.issue;
     if (query.eventDateFrom || query.eventDateTo) {
       filter.eventDate = {
         ...(query.eventDateFrom ? { $gte: query.eventDateFrom } : {}),
@@ -520,6 +508,79 @@ export function createAdminRouter(db) {
     const [decorated] = await decorateBookings(db, [booking]);
     res.json({ success: true, data: decorated });
   });
+
+  router.patch(
+    "/bookings/:id/cancel",
+    validateBody(adminCancelSchema),
+    async (req, res) => {
+      const bookings = db.collection("bookings");
+      const id = parseObjectId(req.params.id, "booking id");
+      const now = new Date();
+      const result = await bookings.findOneAndUpdate(
+        {
+          _id: new ObjectId(id),
+          status: { $in: ["Pending", "Confirmed", "Preparation", "In Progress"] },
+        },
+        {
+          $set: {
+            status: "Cancelled",
+            cancellation: {
+              by: "admin",
+              reason: req.validatedBody.reason,
+              cancelledAt: now,
+            },
+            updatedAt: now,
+          },
+        },
+        { returnDocument: "after" },
+      );
+      if (!result) {
+        const exists = await bookings.findOne({ _id: new ObjectId(id) });
+        throw exists
+          ? new HttpError(409, "Completed or closed bookings cannot be cancelled.")
+          : new HttpError(404, "Booking not found.");
+      }
+      const message = `CaterPro cancelled this booking: ${req.validatedBody.reason}`;
+      await Promise.all(
+        [result.customerId, result.managerId].map((userId) =>
+          notify(db, userId, result, "Booking cancelled by CaterPro", message),
+        ),
+      );
+      const [decorated] = await decorateBookings(db, [result]);
+      res.json({ success: true, data: decorated });
+    },
+  );
+
+  router.patch(
+    "/bookings/:id/issue",
+    validateBody(issueResolveSchema),
+    async (req, res) => {
+      const id = parseObjectId(req.params.id, "booking id");
+      const now = new Date();
+      const result = await db.collection("bookings").findOneAndUpdate(
+        { _id: new ObjectId(id), "issue.status": "Open" },
+        {
+          $set: {
+            "issue.status": "Resolved",
+            "issue.resolution": req.validatedBody.resolution,
+            "issue.resolvedAt": now,
+            updatedAt: now,
+          },
+        },
+        { returnDocument: "after" },
+      );
+      if (!result) throw new HttpError(409, "This booking has no open issue.");
+      await notify(
+        db,
+        result.customerId,
+        result,
+        "Your reported issue was resolved",
+        req.validatedBody.resolution,
+      );
+      const [decorated] = await decorateBookings(db, [result]);
+      res.json({ success: true, data: decorated });
+    },
+  );
 
   return router;
 }

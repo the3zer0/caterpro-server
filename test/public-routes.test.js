@@ -91,7 +91,10 @@ function createPublicDatabase({ emptyPackages = false, emptyReviews = false } = 
       collection(name) {
         if (name === "categories") {
           return {
-            find: () => ({ sort: () => ({ toArray: async () => [] }) }),
+            find: () => ({
+              sort: () => ({ toArray: async () => [] }),
+              toArray: async () => [{ _id: categoryId, name: "Celebrations" }],
+            }),
             findOne: async (filter) => {
               if (filter.slug === "celebrations" || filter._id?.equals(categoryId)) {
                 return {
@@ -188,7 +191,8 @@ test("public catalog validates filters and exposes only live package fields", as
   assert.ok(query.filter.categoryId.equals(categoryId));
   assert.equal(query.filter.pricePerPerson.$gte, 500);
   assert.equal(query.filter.pricePerPerson.$lte, 1200);
-  assert.equal(query.filter.$or[0].name.$regex.source, "\\[wedding\\]");
+  assert.equal(query.filter.name.$regex.source, "\\[wedding\\]");
+  assert.equal(response.body.items[0].categoryName, "Celebrations");
   assert.deepEqual(query.sort, { pricePerPerson: 1, createdAt: -1 });
   assert.equal(query.skip, 5);
   assert.equal(query.limit, 5);
